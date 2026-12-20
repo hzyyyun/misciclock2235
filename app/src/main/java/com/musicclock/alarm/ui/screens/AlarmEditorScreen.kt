@@ -52,10 +52,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.musicclock.alarm.data.RingPresentationMode
+import com.musicclock.alarm.data.RingSoundMode
 import com.musicclock.alarm.data.ScheduleType
 import com.musicclock.alarm.ring.RingSessionStore
 import com.musicclock.alarm.ui.AlarmEditorViewModel
@@ -147,9 +151,17 @@ fun AlarmEditorScreen(
             }
 
             Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant,
+                color = if (ringingThisAlarm != null) {
+                    MaterialTheme.colorScheme.tertiaryContainer
+                } else {
+                    MaterialTheme.colorScheme.surfaceVariant
+                },
                 shape = RoundedCornerShape(8.dp),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .semantics {
+                        stateDescription = if (ringingThisAlarm != null) "正在响铃" else "未响铃"
+                    },
             ) {
                 Column {
                     Column(
@@ -157,6 +169,10 @@ fun AlarmEditorScreen(
                             .fillMaxWidth()
                             .clickable { showTimePicker = true }
                             .testTag(UiTestTags.EDITOR_TIME)
+                            .semantics {
+                                stateDescription =
+                                    if (ringingThisAlarm != null) "正在响铃" else "未响铃"
+                            }
                             .padding(vertical = 22.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
@@ -165,11 +181,20 @@ fun AlarmEditorScreen(
                             fontSize = 56.sp,
                             lineHeight = 60.sp,
                             fontWeight = FontWeight.Light,
+                            color = if (ringingThisAlarm != null) {
+                                MaterialTheme.colorScheme.tertiary
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
                         )
                         Text(
                             "上下滚动选择时间",
                             style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = if (ringingThisAlarm != null) {
+                                MaterialTheme.colorScheme.onTertiaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
                         )
                     }
 
@@ -324,10 +349,71 @@ fun AlarmEditorScreen(
                 }
             }
 
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("声音输出", style = MaterialTheme.typography.titleMedium)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilterChip(
+                        selected = state.soundMode == RingSoundMode.DEFAULT,
+                        onClick = {
+                            viewModel.update { it.copy(soundMode = RingSoundMode.DEFAULT) }
+                        },
+                        label = { Text("默认") },
+                        modifier = Modifier.testTag(UiTestTags.EDITOR_SOUND_DEFAULT),
+                    )
+                    FilterChip(
+                        selected = state.soundMode == RingSoundMode.HEADSET_ONLY,
+                        onClick = {
+                            viewModel.update { it.copy(soundMode = RingSoundMode.HEADSET_ONLY) }
+                        },
+                        label = { Text("仅耳机") },
+                        modifier = Modifier.testTag(UiTestTags.EDITOR_SOUND_HEADSET),
+                    )
+                    FilterChip(
+                        selected = state.soundMode == RingSoundMode.MUTED,
+                        onClick = {
+                            viewModel.update { it.copy(soundMode = RingSoundMode.MUTED) }
+                        },
+                        label = { Text("静音") },
+                        modifier = Modifier.testTag(UiTestTags.EDITOR_SOUND_MUTED),
+                    )
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("响铃展示", style = MaterialTheme.typography.titleMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = state.presentationMode == RingPresentationMode.BANNER,
+                        onClick = {
+                            viewModel.update {
+                                it.copy(presentationMode = RingPresentationMode.BANNER)
+                            }
+                        },
+                        label = { Text("消息弹窗") },
+                        modifier = Modifier.testTag(UiTestTags.EDITOR_PRESENTATION_BANNER),
+                    )
+                    FilterChip(
+                        selected = state.presentationMode == RingPresentationMode.FULL_SCREEN,
+                        onClick = {
+                            viewModel.update {
+                                it.copy(presentationMode = RingPresentationMode.FULL_SCREEN)
+                            }
+                        },
+                        label = { Text("全屏") },
+                        modifier = Modifier.testTag(UiTestTags.EDITOR_PRESENTATION_FULL_SCREEN),
+                    )
+                }
+            }
+
             Column {
                 ToggleRow(
                     title = "震动提醒",
-                    description = "响铃期间循环震动",
+                    description = "与声音输出独立生效",
                     checked = state.vibrationEnabled,
                     testTag = UiTestTags.EDITOR_VIBRATION,
                     onCheckedChange = { checked ->

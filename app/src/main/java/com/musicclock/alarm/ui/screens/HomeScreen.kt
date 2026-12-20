@@ -43,6 +43,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -53,6 +55,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.musicclock.alarm.core.AppPermissionStatus
 import com.musicclock.alarm.core.PermissionStatus
 import com.musicclock.alarm.data.AlarmEntity
+import com.musicclock.alarm.ring.RingSessionStore
 import com.musicclock.alarm.ui.HomeUiState
 import com.musicclock.alarm.ui.HomeViewModel
 import com.musicclock.alarm.ui.UiTestTags
@@ -70,6 +73,7 @@ fun HomeScreen(
     onOpenSettings: () -> Unit,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val activeRing by RingSessionStore.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var permissions by remember { mutableStateOf(PermissionStatus.read(context)) }
@@ -157,6 +161,7 @@ fun HomeScreen(
                 items(state.alarms, key = { it.id }) { alarm ->
                     AlarmRow(
                         alarm = alarm,
+                        isRinging = activeRing?.alarmId == alarm.id,
                         onOpen = { onEditAlarm(alarm.id) },
                         onToggle = { viewModel.setEnabled(alarm, it) },
                     )
@@ -245,6 +250,7 @@ private fun PermissionBanner(onClick: () -> Unit) {
 @Composable
 private fun AlarmRow(
     alarm: AlarmEntity,
+    isRinging: Boolean,
     onOpen: () -> Unit,
     onToggle: (Boolean) -> Unit,
 ) {
@@ -252,10 +258,15 @@ private fun AlarmRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onOpen)
+            .semantics {
+                stateDescription = if (isRinging) "正在响铃" else "未响铃"
+            }
             .testTag(UiTestTags.alarmRow(alarm.id)),
         shape = RoundedCornerShape(8.dp),
         colors = CardDefaults.cardColors(
-            containerColor = if (alarm.enabled) {
+            containerColor = if (isRinging) {
+                MaterialTheme.colorScheme.tertiaryContainer
+            } else if (alarm.enabled) {
                 MaterialTheme.colorScheme.surfaceVariant
             } else {
                 MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
@@ -271,7 +282,9 @@ private fun AlarmRow(
                     Text(
                         formatClock(alarm.hour, alarm.minute),
                         style = MaterialTheme.typography.headlineLarge,
-                        color = if (alarm.enabled) {
+                        color = if (isRinging) {
+                            MaterialTheme.colorScheme.tertiary
+                        } else if (alarm.enabled) {
                             MaterialTheme.colorScheme.onSurface
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
@@ -281,7 +294,11 @@ private fun AlarmRow(
                     Text(
                         alarm.label,
                         style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (isRinging) {
+                            MaterialTheme.colorScheme.onTertiaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
@@ -292,7 +309,11 @@ private fun AlarmRow(
                 Text(
                     alarmRepeatSummary(alarm),
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (isRinging) {
+                        MaterialTheme.colorScheme.onTertiaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
                 )
             }
             Switch(

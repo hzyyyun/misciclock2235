@@ -10,6 +10,7 @@ import android.media.AudioAttributes
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import com.musicclock.alarm.R
+import com.musicclock.alarm.data.RingPresentationMode
 
 class AlarmNotifications(private val context: Context) {
     private val manager = context.getSystemService(NotificationManager::class.java)
@@ -40,7 +41,7 @@ class AlarmNotifications(private val context: Context) {
         manager.createNotificationChannels(listOf(ringChannel, statusChannel))
     }
 
-    fun placeholder(): Notification = baseBuilder(CHANNEL_RING)
+    fun placeholder(): Notification = baseBuilder(CHANNEL_STATUS)
         .setContentTitle("正在准备闹钟")
         .setContentText("耳机优先播放与震动即将开始")
         .setOngoing(true)
@@ -57,7 +58,9 @@ class AlarmNotifications(private val context: Context) {
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setContentIntent(ringActivityPendingIntent(state.occurrenceId))
 
-        if (canUseFullScreenIntent()) {
+        if (state.presentationMode == RingPresentationMode.FULL_SCREEN &&
+            canUseFullScreenIntent()
+        ) {
             builder.setFullScreenIntent(ringActivityPendingIntent(state.occurrenceId), true)
         }
 
@@ -168,6 +171,7 @@ class AlarmNotifications(private val context: Context) {
     companion object {
         const val CHANNEL_RING = "alarm_ringing_v1"
         const val CHANNEL_STATUS = "alarm_status_v1"
+        const val PLACEHOLDER_NOTIFICATION_ID = 1000
         const val RING_NOTIFICATION_ID = 1001
         const val STATUS_NOTIFICATION_ID = 1002
     }

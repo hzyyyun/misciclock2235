@@ -21,7 +21,9 @@ import com.musicclock.alarm.data.AppRepository
 import com.musicclock.alarm.data.OccurrenceEntity
 import com.musicclock.alarm.data.OccurrenceKind
 import com.musicclock.alarm.data.OccurrenceState
+import com.musicclock.alarm.data.RingBehaviorPolicy
 import com.musicclock.alarm.data.RingDurationPolicy
+import com.musicclock.alarm.data.RingSoundMode
 import com.musicclock.alarm.data.ScheduleType
 import com.musicclock.alarm.data.SettingsRepository
 import java.io.File
@@ -52,6 +54,7 @@ class AlarmRingService : Service() {
     private var timeoutJob: Job? = null
     private var fallbackAttempted = false
     private var foregroundStarted = false
+    private var soundRequested = false
     private val triggerMutex = Mutex()
 
     override fun onCreate() {
@@ -66,6 +69,7 @@ class AlarmRingService : Service() {
         routeController = AudioRouteController(this)
         deviceCallback = routeController.registerDeviceCallback(mainHandler()) {
             player.verifyRouteAfterDeviceChange()
+            serviceScope.launch { reevaluateHeadsetOnlyAudio() }
         }
     }
 
@@ -110,6 +114,7 @@ class AlarmRingService : Service() {
         timeoutJob?.cancel()
         player.stop()
         vibration.stop()
+        soundRequested = false
         deviceCallback?.let { routeController.unregisterDeviceCallback(it) }
         RingSessionStore.update(null)
         serviceScope.cancel()
@@ -234,7 +239,13 @@ class AlarmRingService : Service() {
         if (!retry) fallbackAttempted = false
 
         val headset = routeController.connectedHeadset()
+        val behavior = RingBehaviorPolicy.resolve(
+            soundMode = alarm.soundMode,
+            vibrationEnabled = alarm.vibrationEnabled,
+            headsetConnected = headset != null,
+        )
         val routeLabel = headset?.productName?.toString()?.ifBlank { "已连接耳机" } ?: "未连接耳机"
+        val audioStatus = initialAudioStatus(alarm, headset != null)
         RingSessionStore.update(
             RingUiState(
                 occurrenceId = timedOccurrence.id,
@@ -243,31 +254,46 @@ class AlarmRingService : Service() {
                 hour = alarm.hour,
                 minute = alarm.minute,
                 routeLabel = routeLabel,
-                audioStatus = if (headset != null) "正在确认耳机路由，暂时静音" else "使用系统默认闹铃输出",
+                audioStatus = audioStatus,
                 snoozeEnabled = alarm.snoozeEnabled,
+                presentationMode = alarm.presentationMode,
             ),
         )
         publishRingingNotification()
 
-        if (alarm.vibrationEnabled) vibration.startAlarmPattern()
+        soundRequested = behavior.playSound
+        if (behavior.vibrate) vibration.startAlarmPattern()
 
-        serviceScope.launch {
-            val maxVolume = settings.maxVolumePercent.first() / 100f
-            if (activeOccurrence?.id != timedOccurrence.id) return@launch
-            val soundFile = resolveSoundFile(alarm, useBuiltIn)
-            if (soundFile == null) {
-                onDecodeFailure("铃声文件不存在或无法读取")
-                return@launch
-            }
-            if (activeOccurrence?.id != timedOccurrence.id) return@launch
-            val remaining = (autoStopAt - System.currentTimeMillis()).coerceAtLeast(0L)
-            player.play(
-                file = soundFile,
-                headset = routeController.connectedHeadset(),
-                maxGain = maxVolume,
-                maxDurationMillis = remaining,
-            ) { event ->
-                onPlaybackEvent(event, alarm, timedOccurrence.id)
+        if (behavior.playSound) {
+            serviceScope.launch {
+                val maxVolume = settings.maxVolumePercent.first() / 100f
+                if (activeOccurrence?.id != timedOccurrence.id) return@launch
+                val playbackHeadset = routeController.connectedHeadset()
+                val playbackBehavior = RingBehaviorPolicy.resolve(
+                    soundMode = alarm.soundMode,
+                    vibrationEnabled = alarm.vibrationEnabled,
+                    headsetConnected = playbackHeadset != null,
+                )
+                if (!playbackBehavior.playSound) {
+                    soundRequested = false
+                    updateHeadsetFallbackStatus(alarm, playbackHeadset != null)
+                    return@launch
+                }
+                val soundFile = resolveSoundFile(alarm, useBuiltIn)
+                if (soundFile == null) {
+                    onDecodeFailure("铃声文件不存在或无法读取")
+                    return@launch
+                }
+                if (activeOccurrence?.id != timedOccurrence.id) return@launch
+                val remaining = (autoStopAt - System.currentTimeMillis()).coerceAtLeast(0L)
+                player.play(
+                    file = soundFile,
+                    headset = playbackHeadset,
+                    maxGain = maxVolume,
+                    maxDurationMillis = remaining,
+                ) { event ->
+                    onPlaybackEvent(event, alarm, timedOccurrence.id)
+                }
             }
         }
 
@@ -296,6 +322,59 @@ class AlarmRingService : Service() {
         return RingDurationPolicy.effectiveDurationMillis(alarm, ringtoneDuration)
     }
 
+    private fun initialAudioStatus(alarm: AlarmEntity, headsetConnected: Boolean): String =
+        when (alarm.soundMode) {
+            RingSoundMode.DEFAULT -> if (headsetConnected) {
+                "正在确认耳机路由，暂时静音"
+            } else {
+                "使用系统默认闹铃输出"
+            }
+
+            RingSoundMode.HEADSET_ONLY -> if (headsetConnected) {
+                "正在确认耳机路由，暂时静音"
+            } else if (alarm.vibrationEnabled) {
+                "未连接耳机，当前仅震动"
+            } else {
+                "未连接耳机，当前静音"
+            }
+
+            RingSoundMode.MUTED -> if (alarm.vibrationEnabled) {
+                "静音模式，震动已开启"
+            } else {
+                "静音模式"
+            }
+        }
+
+    private fun updateHeadsetFallbackStatus(alarm: AlarmEntity, headsetConnected: Boolean) {
+        val headset = routeController.connectedHeadset()
+        RingSessionStore.patch {
+            it.copy(
+                routeLabel = headset?.productName?.toString()?.ifBlank { "已连接耳机" }
+                    ?: "未连接耳机",
+                audioStatus = initialAudioStatus(alarm, headsetConnected),
+                routeFailed = false,
+            )
+        }
+        publishRingingNotification()
+    }
+
+    private suspend fun reevaluateHeadsetOnlyAudio() {
+        val occurrence = activeOccurrence ?: return
+        val alarm = activeAlarm ?: return
+        if (alarm.soundMode != RingSoundMode.HEADSET_ONLY) return
+
+        val headset = routeController.connectedHeadset()
+        if (headset == null) {
+            if (soundRequested) {
+                soundRequested = false
+                player.stop()
+            }
+            updateHeadsetFallbackStatus(alarm, headsetConnected = false)
+        } else if (!soundRequested) {
+            startRing(occurrence, alarm, retry = true)
+        }
+    }
+
     private suspend fun resolveSoundFile(alarm: AlarmEntity, useBuiltIn: Boolean): File? {
         if (!useBuiltIn && alarm.ringtoneId != null) {
             val ringtone = repository.getRingtone(alarm.ringtoneId)
@@ -313,6 +392,7 @@ class AlarmRingService : Service() {
     ) {
         when (event) {
             is PlaybackEvent.Started -> {
+                soundRequested = true
                 RingSessionStore.patch {
                     it.copy(
                         audioStatus = if (event.routedToHeadset) "正在耳机中播放" else "正在通过系统默认输出播放",
@@ -326,6 +406,7 @@ class AlarmRingService : Service() {
             is PlaybackEvent.Disconnected,
             is PlaybackEvent.Interrupted,
             -> {
+                soundRequested = false
                 val message = when (event) {
                     is PlaybackEvent.RouteRejected -> event.reason
                     is PlaybackEvent.Disconnected -> event.reason
@@ -334,11 +415,14 @@ class AlarmRingService : Service() {
                 }
                 RingSessionStore.patch {
                     it.copy(
-                        audioStatus = "$message，震动继续",
+                        audioStatus = if (alarm.vibrationEnabled) {
+                            "$message，震动继续"
+                        } else {
+                            "$message，当前未开启震动"
+                        },
                         routeFailed = true,
                     )
                 }
-                if (!alarm.vibrationEnabled) vibration.safetyPulse()
                 publishRingingNotification()
             }
 
@@ -393,12 +477,18 @@ class AlarmRingService : Service() {
                 val maxVolume = settings.maxVolumePercent.first() / 100f
                 if (activeOccurrence?.id != fallbackOccurrenceId) return@launch
                 val fallback = resolveSoundFile(alarm, useBuiltIn = true) ?: return@launch
+                val fallbackHeadset = routeController.connectedHeadset()
+                if (alarm.soundMode == RingSoundMode.HEADSET_ONLY && fallbackHeadset == null) {
+                    soundRequested = false
+                    updateHeadsetFallbackStatus(alarm, headsetConnected = false)
+                    return@launch
+                }
                 val deadline = activeOccurrence?.autoStopAtMillis ?: return@launch
                 val remaining = (deadline - System.currentTimeMillis()).coerceAtLeast(0L)
                 if (remaining == 0L) return@launch
                 player.play(
                     file = fallback,
-                    headset = routeController.connectedHeadset(),
+                    headset = fallbackHeadset,
                     maxGain = maxVolume,
                     maxDurationMillis = remaining,
                 ) { event ->
@@ -406,10 +496,17 @@ class AlarmRingService : Service() {
                 }
             }
         } else {
+            soundRequested = false
             RingSessionStore.patch {
-                it.copy(audioStatus = "$message，请检查铃声；震动继续", routeFailed = true)
+                it.copy(
+                    audioStatus = if (alarm.vibrationEnabled) {
+                        "$message，请检查铃声；震动继续"
+                    } else {
+                        "$message，请检查铃声"
+                    },
+                    routeFailed = true,
+                )
             }
-            if (!alarm.vibrationEnabled) vibration.safetyPulse()
             notifications.notifyStatus(
                 "铃声不可用",
                 "请在“${alarm.label.ifBlank { "闹钟" }}”中重新选择本地铃声。",
@@ -490,6 +587,7 @@ class AlarmRingService : Service() {
         timeoutJob = null
         player.stop()
         vibration.stop()
+        soundRequested = false
         activeOccurrence = null
         activeAlarm = null
         RingSessionStore.update(null)
@@ -522,6 +620,7 @@ class AlarmRingService : Service() {
         if (activeOccurrence == null) {
             player.stop()
             vibration.stop()
+            soundRequested = false
             RingSessionStore.update(null)
             stopForeground(Service.STOP_FOREGROUND_REMOVE)
             foregroundStarted = false
@@ -535,12 +634,12 @@ class AlarmRingService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ServiceCompat.startForeground(
                 this,
-                AlarmNotifications.RING_NOTIFICATION_ID,
+                AlarmNotifications.PLACEHOLDER_NOTIFICATION_ID,
                 notification,
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
             )
         } else {
-            startForeground(AlarmNotifications.RING_NOTIFICATION_ID, notification)
+            startForeground(AlarmNotifications.PLACEHOLDER_NOTIFICATION_ID, notification)
         }
         foregroundStarted = true
     }

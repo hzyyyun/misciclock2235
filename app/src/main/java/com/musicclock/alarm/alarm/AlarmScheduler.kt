@@ -10,6 +10,7 @@ import com.musicclock.alarm.data.AppRepository
 import com.musicclock.alarm.data.OccurrenceEntity
 import com.musicclock.alarm.data.OccurrenceKind
 import com.musicclock.alarm.data.OccurrenceState
+import com.musicclock.alarm.data.ScheduleType
 import java.time.ZoneId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -35,17 +36,58 @@ class AlarmScheduler(
         }
     }
 
+    suspend fun reconcileStaleOccurrences() = withContext(Dispatchers.IO) {
+        schedulerMutex.withLock {
+            val staleBeforeMillis = clock() - STALE_OCCURRENCE_GRACE_MILLIS
+            repository.getAllAlarms().forEach { alarm ->
+                val regular = repository.getScheduledOccurrencesForAlarm(alarm.id)
+                val staleRegular = regular.filter { it.triggerAtMillis <= staleBeforeMillis }
+                val staleRegularIds = staleRegular.map { it.id }.toSet()
+                staleRegular.forEach { cancelAndMarkMissed(it) }
+                val remainingRegular = regular.filterNot { it.id in staleRegularIds }
+
+                if (alarm.enabled && remainingRegular.isEmpty()) {
+                    scheduleNextLocked(alarm)
+                }
+
+                repository.getScheduledSnoozesForAlarm(alarm.id)
+                    .filter { it.triggerAtMillis <= staleBeforeMillis }
+                    .forEach { cancelAndMarkMissed(it) }
+            }
+        }
+    }
+
     private suspend fun rescheduleAllLocked() {
+        val now = clock()
         repository.getAllAlarms().forEach { alarm ->
             val regular = repository.getScheduledOccurrencesForAlarm(alarm.id)
             if (!alarm.enabled) {
                 cancelScheduledLocked(alarm.id)
-            } else if (regular.isEmpty()) {
-                scheduleNextLocked(alarm)
             } else {
-                regular.forEach(::scheduleExact)
+                val overdue = regular.filter { it.triggerAtMillis <= now }
+                overdue.forEach { cancelAndMarkMissed(it) }
+                val future = regular.filter { it.triggerAtMillis > now }
+
+                if (future.isEmpty()) {
+                    scheduleNextLocked(alarm)
+                } else {
+                    val next = future.minBy { it.triggerAtMillis }
+                    future.filterNot { it.id == next.id }.forEach {
+                        cancelAndMarkMissed(it)
+                    }
+                    if (!scheduleExactIfFuture(next, now)) {
+                        scheduleNextLocked(alarm)
+                    }
+                }
             }
-            repository.getScheduledSnoozesForAlarm(alarm.id).forEach(::scheduleExact)
+
+            repository.getScheduledSnoozesForAlarm(alarm.id).forEach { occurrence ->
+                if (occurrence.triggerAtMillis <= now) {
+                    cancelAndMarkMissed(occurrence)
+                } else {
+                    scheduleExactIfFuture(occurrence, now)
+                }
+            }
         }
     }
 
@@ -64,13 +106,19 @@ class AlarmScheduler(
         if (!alarm.enabled) return null
 
         val triggerAt = OccurrenceCalculator.nextTrigger(alarm, clock(), zoneId())
-            ?: return null
+            ?: run {
+                if (alarm.scheduleType == ScheduleType.ONE_SHOT &&
+                    (alarm.oneShotAtMillis ?: Long.MAX_VALUE) <= clock()
+                ) {
+                    repository.saveAlarm(alarm.copy(enabled = false))
+                }
+                return null
+            }
         val occurrence = repository.scheduleOccurrence(
             alarmId = alarm.id,
             triggerAtMillis = triggerAt,
         )
-        scheduleExact(occurrence)
-        return occurrence
+        return if (scheduleExactIfFuture(occurrence)) occurrence else null
     }
 
     suspend fun scheduleSnooze(
@@ -85,7 +133,7 @@ class AlarmScheduler(
                 kind = OccurrenceKind.SNOOZE,
                 parentOccurrenceId = parentOccurrenceId,
             )
-            scheduleExact(occurrence)
+            scheduleExactIfFuture(occurrence)
             occurrence
         }
     }
@@ -110,6 +158,23 @@ class AlarmScheduler(
                 repository.setOccurrenceState(occurrence.id, OccurrenceState.DISMISSED)
             }
         }
+    }
+
+    private suspend fun cancelAndMarkMissed(occurrence: OccurrenceEntity) {
+        alarmManager.cancel(triggerPendingIntent(occurrence))
+        repository.setOccurrenceState(occurrence.id, OccurrenceState.MISSED)
+    }
+
+    private suspend fun scheduleExactIfFuture(
+        occurrence: OccurrenceEntity,
+        nowMillis: Long = clock(),
+    ): Boolean {
+        if (occurrence.triggerAtMillis <= nowMillis) {
+            cancelAndMarkMissed(occurrence)
+            return false
+        }
+        scheduleExact(occurrence)
+        return true
     }
 
     private fun scheduleExact(occurrence: OccurrenceEntity) {
@@ -153,6 +218,10 @@ class AlarmScheduler(
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
+    }
+
+    companion object {
+        const val STALE_OCCURRENCE_GRACE_MILLIS = 60_000L
     }
 }
 

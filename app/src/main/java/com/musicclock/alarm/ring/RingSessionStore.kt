@@ -1,5 +1,6 @@
 package com.musicclock.alarm.ring
 
+import com.musicclock.alarm.data.RingPresentationMode
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
@@ -14,6 +15,7 @@ data class RingUiState(
     val snoozeEnabled: Boolean,
     val routeFailed: Boolean = false,
     val autoStopped: Boolean = false,
+    val presentationMode: RingPresentationMode = RingPresentationMode.BANNER,
 )
 
 object RingSessionStore {

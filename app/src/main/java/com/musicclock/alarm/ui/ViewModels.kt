@@ -12,6 +12,8 @@ import com.musicclock.alarm.alarm.OccurrenceCalculator
 import com.musicclock.alarm.audio.RingtoneImportResult
 import com.musicclock.alarm.audio.RingtoneImporter
 import com.musicclock.alarm.data.AlarmEntity
+import com.musicclock.alarm.data.RingPresentationMode
+import com.musicclock.alarm.data.RingSoundMode
 import com.musicclock.alarm.data.RingtoneEntity
 import com.musicclock.alarm.data.ScheduleType
 import com.musicclock.alarm.ring.AlarmRingService
@@ -80,7 +82,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refreshScheduling() {
-        viewModelScope.launch { scheduler.rescheduleAll() }
+        viewModelScope.launch { scheduler.reconcileStaleOccurrences() }
     }
 }
 
@@ -93,8 +95,10 @@ data class EditorUiState(
     val scheduleType: ScheduleType = ScheduleType.ONE_SHOT,
     val weekdaysMask: Int = 0,
     val ringtoneId: Long? = null,
+    val soundMode: RingSoundMode = RingSoundMode.DEFAULT,
     val vibrationEnabled: Boolean = true,
     val snoozeEnabled: Boolean = true,
+    val presentationMode: RingPresentationMode = RingPresentationMode.BANNER,
     val enabled: Boolean = true,
     val saving: Boolean = false,
     val error: String? = null,
@@ -129,8 +133,10 @@ class AlarmEditorViewModel(
                         scheduleType = existing.scheduleType,
                         weekdaysMask = existing.weekdaysMask,
                         ringtoneId = existing.ringtoneId,
+                        soundMode = existing.soundMode,
                         vibrationEnabled = existing.vibrationEnabled,
                         snoozeEnabled = existing.snoozeEnabled,
+                        presentationMode = existing.presentationMode,
                         enabled = existing.enabled,
                     )
                 }
@@ -209,8 +215,10 @@ class AlarmEditorViewModel(
                 oneShotAtMillis = oneShotAt,
                 enabled = current.enabled,
                 ringtoneId = current.ringtoneId,
+                soundMode = current.soundMode,
                 vibrationEnabled = current.vibrationEnabled,
                 snoozeEnabled = current.snoozeEnabled,
+                presentationMode = current.presentationMode,
             )
             val savedId = if (entity.id == 0L) repository.saveAlarm(entity) else {
                 repository.saveAlarm(entity)

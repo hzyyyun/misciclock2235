@@ -16,6 +16,19 @@ class Converters {
     fun toRingStopMode(value: String): RingStopMode = RingStopMode.valueOf(value)
 
     @TypeConverter
+    fun fromRingSoundMode(value: RingSoundMode): String = value.name
+
+    @TypeConverter
+    fun toRingSoundMode(value: String): RingSoundMode = RingSoundMode.valueOf(value)
+
+    @TypeConverter
+    fun fromRingPresentationMode(value: RingPresentationMode): String = value.name
+
+    @TypeConverter
+    fun toRingPresentationMode(value: String): RingPresentationMode =
+        RingPresentationMode.valueOf(value)
+
+    @TypeConverter
     fun fromOccurrenceKind(value: OccurrenceKind): String = value.name
 
     @TypeConverter

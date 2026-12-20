@@ -88,6 +88,42 @@ class RoomMigrationInstrumentedTest {
         migrated.close()
     }
 
+    @Test
+    fun migration3To4AddsBannerAndDefaultSoundModes() {
+        helper.createDatabase(TEST_DATABASE, 3).apply {
+            execSQL(
+                """
+                INSERT INTO alarms (
+                    id, label, hour, minute, scheduleType, weekdaysMask,
+                    oneShotAtMillis, enabled, ringtoneId, vibrationEnabled, snoozeEnabled,
+                    ringStopMode, ringDurationSeconds, ringLoopCount
+                ) VALUES (
+                    1, 'migration-v4', 7, 0, 'ONE_SHOT', 0,
+                    NULL, 1, NULL, 1, 1,
+                    'DURATION', 300, 1
+                )
+                """.trimIndent(),
+            )
+            close()
+        }
+
+        val migrated = helper.runMigrationsAndValidate(
+            TEST_DATABASE,
+            4,
+            true,
+            AppDatabase.MIGRATION_3_4,
+        )
+
+        migrated.query(
+            "SELECT soundMode, presentationMode FROM alarms WHERE id = 1",
+        ).use { cursor ->
+            assertThat(cursor.moveToFirst()).isTrue()
+            assertThat(cursor.getString(0)).isEqualTo("DEFAULT")
+            assertThat(cursor.getString(1)).isEqualTo("BANNER")
+        }
+        migrated.close()
+    }
+
     companion object {
         private const val TEST_DATABASE = "migration-test"
     }

@@ -16,6 +16,7 @@ import com.musicclock.alarm.data.AppRepository
 import com.musicclock.alarm.data.OccurrenceKind
 import com.musicclock.alarm.data.OccurrenceState
 import com.musicclock.alarm.data.OccurrenceEntity
+import com.musicclock.alarm.data.RingSoundMode
 import com.musicclock.alarm.data.ScheduleType
 import com.musicclock.alarm.ring.AlarmRingService
 import com.musicclock.alarm.ring.AlarmNotifications
@@ -215,6 +216,28 @@ class AlarmServiceInstrumentedTest {
                 .isEqualTo(OccurrenceState.SCHEDULED)
             assertThat(RingSessionStore.state.value).isNull()
             assertThat(hasRingingNotification()).isFalse()
+        }
+    }
+
+    @Test
+    fun mutedAlarmKeepsSessionWithoutStartingSoundOrVibration() {
+        runBlocking {
+            val created = createAlarm("instrumented-muted")
+            val alarm = created.copy(
+                soundMode = RingSoundMode.MUTED,
+                vibrationEnabled = false,
+            )
+            repository.saveAlarm(alarm)
+            val occurrence = repository.scheduleOccurrence(
+                alarmId = alarm.id,
+                triggerAtMillis = System.currentTimeMillis(),
+            )
+
+            startRing(occurrence.id)
+
+            waitFor { RingSessionStore.state.value?.occurrenceId == occurrence.id }
+            assertThat(RingSessionStore.state.value?.audioStatus).isEqualTo("静音模式")
+            assertThat(RingSessionStore.state.value?.routeFailed).isFalse()
         }
     }
 

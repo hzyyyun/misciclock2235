@@ -13,6 +13,17 @@ enum class RingStopMode {
     PLAY_COUNT,
 }
 
+enum class RingSoundMode {
+    DEFAULT,
+    HEADSET_ONLY,
+    MUTED,
+}
+
+enum class RingPresentationMode {
+    BANNER,
+    FULL_SCREEN,
+}
+
 @Entity(tableName = "alarms")
 data class AlarmEntity(
     @PrimaryKey(autoGenerate = true)
@@ -30,5 +41,7 @@ data class AlarmEntity(
     val ringStopMode: RingStopMode = RingStopMode.DURATION,
     val ringDurationSeconds: Int = 300,
     val ringLoopCount: Int = 1,
+    val soundMode: RingSoundMode = RingSoundMode.DEFAULT,
+    val presentationMode: RingPresentationMode = RingPresentationMode.BANNER,
 )
 

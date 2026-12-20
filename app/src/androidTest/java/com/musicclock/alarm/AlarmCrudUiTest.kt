@@ -1,7 +1,9 @@
 package com.musicclock.alarm
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -16,7 +18,10 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.core.content.ContextCompat
 import com.google.common.truth.Truth.assertThat
 import com.musicclock.alarm.data.AlarmEntity
+import com.musicclock.alarm.data.OccurrenceKind
 import com.musicclock.alarm.data.OccurrenceState
+import com.musicclock.alarm.data.RingPresentationMode
+import com.musicclock.alarm.data.RingSoundMode
 import com.musicclock.alarm.data.ScheduleType
 import com.musicclock.alarm.ring.AlarmRingService
 import com.musicclock.alarm.ring.RingSessionStore
@@ -107,15 +112,41 @@ class AlarmCrudUiTest {
         )
         waitUntil { RingSessionStore.state.value?.occurrenceId == occurrence.id }
 
+        composeRule.onNodeWithTag(UiTestTags.alarmRow(ringingAlarm.id))
+            .performScrollTo()
+            .assert(
+                SemanticsMatcher.expectValue(
+                    SemanticsProperties.StateDescription,
+                    "正在响铃",
+                ),
+            )
         composeRule.onNodeWithTag(UiTestTags.alarmRow(otherAlarm.id))
             .performScrollTo()
+            .assert(
+                SemanticsMatcher.expectValue(
+                    SemanticsProperties.StateDescription,
+                    "未响铃",
+                ),
+            )
             .performClick()
         composeRule.onNodeWithTag(UiTestTags.EDITOR_RING_STOP).assertDoesNotExist()
+        composeRule.onNodeWithTag(UiTestTags.EDITOR_TIME).assert(
+            SemanticsMatcher.expectValue(
+                SemanticsProperties.StateDescription,
+                "未响铃",
+            ),
+        )
         composeRule.onNodeWithContentDescription("返回").performClick()
 
         composeRule.onNodeWithTag(UiTestTags.alarmRow(ringingAlarm.id))
             .performScrollTo()
             .performClick()
+        composeRule.onNodeWithTag(UiTestTags.EDITOR_TIME).assert(
+            SemanticsMatcher.expectValue(
+                SemanticsProperties.StateDescription,
+                "正在响铃",
+            ),
+        )
         composeRule.onNodeWithTag(UiTestTags.EDITOR_RING_SNOOZE).assertIsDisplayed()
         composeRule.onNodeWithTag(UiTestTags.EDITOR_RING_STOP)
             .assertIsDisplayed()
@@ -128,6 +159,30 @@ class AlarmCrudUiTest {
         }
         waitUntil { RingSessionStore.state.value == null }
         composeRule.onNodeWithTag(UiTestTags.EDITOR_RING_STOP).assertDoesNotExist()
+    }
+
+    @Test
+    fun editorPersistsIndependentSoundAndPresentationModes() {
+        composeRule.onNodeWithTag(UiTestTags.HOME_ADD_ALARM).performClick()
+        composeRule.onNodeWithTag(UiTestTags.EDITOR_LABEL).performTextInput(label)
+        composeRule.onNodeWithTag(UiTestTags.EDITOR_SOUND_HEADSET)
+            .performScrollTo()
+            .performClick()
+        composeRule.onNodeWithTag(UiTestTags.EDITOR_PRESENTATION_FULL_SCREEN)
+            .performScrollTo()
+            .performClick()
+        composeRule.onNodeWithTag(UiTestTags.EDITOR_VIBRATION)
+            .performScrollTo()
+            .performClick()
+        composeRule.onNodeWithTag(UiTestTags.EDITOR_SAVE)
+            .performScrollTo()
+            .performClick()
+
+        val alarm = waitForAlarm()
+
+        assertThat(alarm.soundMode).isEqualTo(RingSoundMode.HEADSET_ONLY)
+        assertThat(alarm.presentationMode).isEqualTo(RingPresentationMode.FULL_SCREEN)
+        assertThat(alarm.vibrationEnabled).isFalse()
     }
 
     @Test
@@ -155,6 +210,52 @@ class AlarmCrudUiTest {
         Thread.sleep(1_000L)
 
         assertThat(RingSessionStore.state.value).isNull()
+    }
+
+    @Test
+    fun reopeningHomeDoesNotReplayMissedAlarms() {
+        val now = System.currentTimeMillis()
+        val weekly = createAlarm("$label-missed-weekly")
+        val oneShot = runBlocking {
+            val alarm = AlarmEntity(
+                label = "$label-missed-one-shot",
+                hour = 6,
+                minute = 30,
+                scheduleType = ScheduleType.ONE_SHOT,
+                oneShotAtMillis = now - 5 * 60_000L,
+                vibrationEnabled = false,
+            )
+            alarm.copy(id = repository.saveAlarm(alarm))
+        }
+        val weeklyOccurrence = runBlocking {
+            repository.scheduleOccurrence(weekly.id, now - 5 * 60_000L)
+        }
+        val oneShotOccurrence = runBlocking {
+            repository.scheduleOccurrence(oneShot.id, now - 5 * 60_000L)
+        }
+        val snoozeOccurrence = runBlocking {
+            repository.scheduleOccurrence(
+                alarmId = weekly.id,
+                triggerAtMillis = now - 4 * 60_000L,
+                kind = OccurrenceKind.SNOOZE,
+                parentOccurrenceId = weeklyOccurrence.id,
+            )
+        }
+
+        composeRule.runOnUiThread { composeRule.activity.recreate() }
+
+        waitUntil {
+            runBlocking {
+                repository.getOccurrence(weeklyOccurrence.id)?.state == OccurrenceState.MISSED &&
+                    repository.getOccurrence(oneShotOccurrence.id)?.state == OccurrenceState.MISSED &&
+                    repository.getOccurrence(snoozeOccurrence.id)?.state == OccurrenceState.MISSED
+            }
+        }
+        Thread.sleep(1_000L)
+
+        assertThat(RingSessionStore.state.value).isNull()
+        assertThat(runBlocking { repository.getRingingOccurrence() }).isNull()
+        assertThat(runBlocking { repository.getAlarm(oneShot.id)?.enabled }).isFalse()
     }
 
     private fun createAlarm(alarmLabel: String): AlarmEntity = runBlocking {
